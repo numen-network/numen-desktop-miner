@@ -1,0 +1,62 @@
+{
+  "name": "numen-desktop-miner",
+  "version": "1.0.0",
+  "private": true,
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "dev": "vite build && electron .",
+    "build": "vite build",
+    "dist": "npm run build && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@polkadot/util-crypto": "^13.5.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  },
+  "build": {
+    "appId": "org.numen.desktopminer",
+    "productName": "Numen Desktop Miner",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "desktop/web/**/*",
+      "package.json",
+      "desktop/assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/bin",
+        "to": "bin"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "desktop/assets/numen.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "desktop/assets/numen.ico",
+      "uninstallerIcon": "desktop/assets/numen.ico",
+      "artifactName": "Numen-Desktop-Miner-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Numen-Desktop-Miner-Portable-${version}-${arch}.${ext}"
+    }
+  },
+  "description": "Numen Network Windows Desktop Solo Miner",
+  "author": "Numen Network"
+}

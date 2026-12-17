@@ -13,6 +13,7 @@ pub fn retention(r: &Retention) {
     println!("  nonces           {}", r.count);
     println!("  matched          {} ({:.4}%)", r.matched, r.rate() * 100.0);
     if r.attributed { println!("  neighbor recovered {} (coverage {:.4}%)", r.neighbor_recovered, 100.0 * (r.matched + r.neighbor_recovered) as f64 / r.count.max(1) as f64); }
+    if r.attributed { println!("  recovery v2 conservative coverage {:.4}% ({} recovered)", 100.0 * (r.matched + r.v2_recovered) as f64 / r.count.max(1) as f64, r.v2_recovered); }
     if r.kernel_rejected > 0 {
         println!("  kernel rejected  {}", r.kernel_rejected);
     }

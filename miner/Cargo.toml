@@ -63,3 +63,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Optional faster local build; release remains the distribution profile.
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 8

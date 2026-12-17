@@ -173,3 +173,47 @@ fn recovery_pair() {
     assert_eq!(n[2].unwrap()[5], b[5]-1);
     assert!(recovery_neighbors(&[0.0; N_FEATURES], &[0; N_FEATURES]).iter().all(Option::is_none));
 }
+
+/// Rank up to three boundary dimensions; visit single, pair and triple flips.
+/// Stream alternatives instead of retaining seven full bucket vectors.
+#[inline(always)]
+pub fn recover_work(features: &[f64; N_FEATURES], buckets: &[i64; N_FEATURES], pre_hash: &[u8; 32], threshold: &[u8; 32]) -> Option<[u8; 32]> {
+    let mut distances = [0.10f64; 3];
+    let mut indices = [0usize; 3];
+    let mut deltas = [0i64; 3];
+    let mut eligible = 0usize;
+    for i in 0..N_FEATURES {
+        let r = features[i] / (QUANT_STEP[i] * EPS_SCALE) - buckets[i] as f64;
+        let d = (0.5 - r.abs()).abs();
+        let delta = if r < 0.0 { -1 } else { 1 };
+        if !r.is_finite() || r.abs() > 0.500000001 || buckets[i].checked_add(delta).is_none() { continue; }
+        for j in 0..3 {
+            if d < distances[j] {
+                for k in (j+1..3).rev() { distances[k] = distances[k-1]; indices[k] = indices[k-1]; deltas[k] = deltas[k-1]; }
+                distances[j] = d; indices[j] = i; deltas[j] = delta;
+                eligible = (eligible+1).min(3); break;
+            }
+        }
+    }
+    for mask in [1usize, 2, 4, 3, 5, 6, 7] {
+        if mask >= (1usize << eligible) { continue; }
+        let mut b = *buckets;
+        for j in 0..eligible { if mask & (1 << j) != 0 { b[indices[j]] += deltas[j]; } }
+        let w = hash_buckets(&b, pre_hash);
+        if meets(&w, threshold) { return Some(w); }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_stream_boundary_and_target() {
+    let mut f = [0.0; N_FEATURES];
+    let pre = [7u8; 32];
+    assert!(recover_work(&f, &quantize(&f), &pre, &[255; 32]).is_none());
+    f[3] = 10.49 * QUANT_STEP[3] * EPS_SCALE;
+    let b = quantize(&f);
+    let mut expected = b; expected[3] += 1;
+    assert_eq!(recover_work(&f, &b, &pre, &[255; 32]), Some(hash_buckets(&expected, &pre)));
+    assert!(recover_work(&f, &b, &pre, &[0; 32]).is_none());
+}

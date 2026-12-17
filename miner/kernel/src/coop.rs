@@ -451,18 +451,34 @@ mod kernels {
             |j| warps(|w| s.hist[w][j]),
         );
 
-        let w = hash_buckets(&quantize(&f), &task.pre_hash);
+        let buckets = quantize(&f);
+        let mut w = hash_buckets(&buckets, &task.pre_hash);
         if !meets(&w, &task.threshold) {
+            #[cfg(feature = "recovery-v2")]
+            {
+                let Some(recovered) = crate::work::recover_work(&f, &buckets, &task.pre_hash, &task.threshold) else { return; };
+                w = recovered;
+            }
+            #[cfg(all(not(feature = "recovery-v2"), target_arch = "nvptx64"))]
+            {
+                let Some(recovered) = crate::work::recovery_neighbors(&f, &buckets)
+                    .into_iter().flatten().map(|b| hash_buckets(&b, &task.pre_hash))
+                    .find(|h| meets(h, &task.threshold)) else { return; };
+                w = recovered;
+            }
+            #[cfg(all(not(feature = "recovery-v2"), not(target_arch = "nvptx64")))]
             return;
         }
         let nonce = nonce_add(&task.nonce, id as u64);
         unsafe {
-            if simt::reserve(out_count) == 0 {
+            let slot = simt::reserve(out_count) as usize;
+            let keep = slot < count as usize;
+            if keep {
                 for (i, limb) in nonce.into_iter().enumerate() {
-                    *out_nonce.add(i) = limb;
+                    *out_nonce.add(slot * 4 + i) = limb;
                 }
                 for (i, b) in w.into_iter().enumerate() {
-                    *out_work.add(i) = b;
+                    *out_work.add(slot * 32 + i) = b;
                 }
             }
         }
@@ -526,6 +542,7 @@ mod kernels {
             };
 
             let split = simt::ballot(k == 2);
+            #[cfg(not(feature = "geometry-reuse"))]
             if k == 2 {
                 unsafe { simt::st_u64(list() + 8 * (split & simt::lanemask_lt()).count_ones(), packed) };
             }
@@ -542,8 +559,22 @@ mod kernels {
             let mut s = lane;
             while s < extras.next_multiple_of(32) {
                 let live = s < extras;
-                let packed = unsafe { simt::ld_u64(list() + 8 * if live { s / 3 } else { 0 }) };
-                let (a, e1, e2, area) = face_at(unpack(packed), c);
+                #[cfg(not(feature = "geometry-reuse"))]
+                let (a, e1, e2, area) = {
+                    let packed = unsafe { simt::ld_u64(list() + 8 * if live { s / 3 } else { 0 }) };
+                    face_at(unpack(packed), c)
+                };
+                #[cfg(feature = "geometry-reuse")]
+                let (a, e1, e2, area) = {
+                    // Every lane participates, including padding lanes. The
+                    // source lane is the rank-th set bit of the split mask.
+                    let rank = if live { s / 3 } else { 0 };
+                    let mut mask = split;
+                    for _ in 0..rank { mask &= mask - 1; }
+                    let src = mask.trailing_zeros();
+                    let broadcast = |v: f32| f32::from_bits(simt::shfl_idx(v.to_bits(), src));
+                    (a.map(broadcast), e1.map(broadcast), e2.map(broadcast), broadcast(area))
+                };
                 let (i, j, down) = SPLIT_TWO[(s % 3) as usize];
                 streamed = put(stream, streamed, bary(a, e1, e2, 1.0 / 6.0, i, j, down), area * 0.25, live);
                 s += 32;
@@ -557,8 +588,16 @@ mod kernels {
                 let o = big.trailing_zeros();
                 big &= big - 1;
                 let ko = simt::shfl_idx(k, o);
-                let face = simt::shfl_idx(t as u32, o) as usize;
-                let (a, e1, e2, area) = face_at(unpack(unsafe { *tris.add(face) }), c);
+                #[cfg(not(feature = "geometry-reuse"))]
+                let (a, e1, e2, area) = {
+                    let face = simt::shfl_idx(t as u32, o) as usize;
+                    face_at(unpack(unsafe { *tris.add(face) }), c)
+                };
+                #[cfg(feature = "geometry-reuse")]
+                let (a, e1, e2, area) = {
+                    let broadcast = |v: f32| f32::from_bits(simt::shfl_idx(v.to_bits(), o));
+                    (a.map(broadcast), e1.map(broadcast), e2.map(broadcast), broadcast(area))
+                };
                 let mut q = 1 + lane;
                 while q < 1 + (ko * ko - 1).next_multiple_of(32) {
                     let live = q < ko * ko;
@@ -582,6 +621,12 @@ mod kernels {
         if live && slot < STREAM {
             let r = sqrtf(dot(p, p));
             let inv = simt::recip(r);
+            // One Newton refinement of the hardware reciprocal; optional
+            // because the extra operations may cost more than they recover.
+            #[cfg(feature = "precision-tail")]
+            let inv = if r > 0.0 && r.is_finite() && inv.is_finite() {
+                fmaf(inv, fmaf(-r, inv, 1.0), inv)
+            } else { inv };
             unsafe {
                 *stream.quads.add(slot) = Quad([p[0] * inv, p[1] * inv, p[2] * inv, r]);
                 *stream.weights.add(slot) = w;
@@ -685,9 +730,19 @@ mod kernels {
     fn warp_sum96(v: [f32; SH]) -> [f32; 3] {
         let v: [f32; 48] = fold(v, 16);
         let v: [f32; 24] = fold(v, 8);
-        let v: [f32; 12] = fold(v, 4);
-        let v: [f32; 6] = fold(v, 2);
-        fold(v, 1)
+        #[cfg(not(feature = "precision-tail"))]
+        {
+            let v: [f32; 12] = fold(v, 4);
+            let v: [f32; 6] = fold(v, 2);
+            fold(v, 1)
+        }
+        #[cfg(feature = "precision-tail")]
+        {
+            let v: [f64; 12] = fold64(v.map(|x| x as f64), 4);
+            let v: [f64; 6] = fold64(v, 2);
+            let v: [f64; 3] = fold64(v, 1);
+            v.map(|x| x as f32)
+        }
     }
 
     /// Sum the histogram over the warp. Lane `l` comes out holding bin l / 4.
@@ -722,4 +777,10 @@ mod kernels {
         let hi = simt::shfl_xor((bits >> 32) as u32, mask) as u64;
         f64::from_bits(hi << 32 | lo)
     }
+}
+
+#[cfg(not(any(target_arch = "nvptx64", target_arch = "amdgpu")))]
+pub fn shared_packed() -> &'static Packed {
+    static CACHE: std::sync::OnceLock<Packed> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| { let (base, faces) = crate::topology::build(); pack(&base, &faces) })
 }

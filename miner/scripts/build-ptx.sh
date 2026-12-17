@@ -3,10 +3,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+FEATURES=()
+UNROLL="${NUMEN_UNROLL_THRESHOLD:-2000}"
+if [[ "${NUMEN_PRECISION_TAIL:-0}" == 1 ]]; then FEATURES+=(--features precision-tail); fi
+if [[ "${NUMEN_RECOVERY_V2:-1}" == 1 ]]; then FEATURES+=(--features recovery-v2); fi
+if [[ "${NUMEN_GEOMETRY_REUSE:-0}" == 1 ]]; then FEATURES+=(--features geometry-reuse); fi
+
 # Full unrolling keeps the per nonce arrays in registers. At its default
 # threshold LLVM rolls them back into loops over local memory.
-RUSTFLAGS="-Ctarget-cpu=sm_70 -Cllvm-args=-unroll-threshold=2000" cargo +nightly rustc \
-    -p numen-kernel \
+RUSTFLAGS="-Ctarget-cpu=sm_70 -Cllvm-args=-unroll-threshold=$UNROLL" cargo +nightly-2026-08-15 rustc \
+    -p numen-kernel "${FEATURES[@]}" \
     --release \
     --target nvptx64-nvidia-cuda \
     -Zbuild-std=core,compiler_builtins \

@@ -1,13 +1,42 @@
-# Numen Desktop Miner — Electron preview
-Windows x64 solo mining GUI. Node and miner Rust sources are retained. No Python desktop runtime. The existing node cross-build CI uses Python for a build-time compatibility patch only.
+# Numen Desktop Miner v2.0
 
-## Local development
-Install Node.js 22. From this directory run `npm install` and `npm run dev` (builds UI and launches Electron). To enable real mining, stage the previously compiled binaries:
+Windows x64 desktop mining application for Numen Network. Supports CPU mining, NVIDIA CUDA and AMD HIP, Solo, Pool and Multi-Remote mining, local node management, live allocation controls, per-GPU profiles and network statistics. No developer fee. Intel/OpenCL mining is not supported.
+
+## Build requirements
+
+- Windows x64, Node.js and npm, Rust stable MSVC, Visual Studio C++ Build Tools and Git.
+- Compatible GPU drivers. The build script installs the pinned GPU Rust nightly toolchain and builds GPU kernels.
+- Matching Windows node runtime (`desktop/bin/numen.exe`). The full source bundle includes it; a Git checkout requires the separate runtime bundle.
+
+## Build and run
+
+From the project root in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\Prepare-Local.ps1 -NodeZip "$HOME\Downloads\NumenNode.zip"
+.\install.ps1 -Fast
 ```
-Adjust ZIP path; optionally pass `-MinerExe` with the full v5.0.2 executable path. Stop other node/miner processes before starting. Existing node data path defaults to `%LOCALAPPDATA%\Numen\node`; verify it in Node settings. Do not run two nodes on the same database. `npm run dist` creates Windows installer and portable EXE after staging binaries. GitHub Actions builds both Rust components and packages Electron.
 
-## Preview limitations
-No Windows runtime test performed. CPU clock is Windows CIM reported, not per-core instantaneous frequency. AMD clock telemetry is not implemented. Rewards lists observed finalized authored blocks only, using the PoW digest format; actual payout and historical backfill are not implemented. Windows process termination is not a verified graceful node shutdown; back up node data before testing. Clock reset is attempted on normal stop, not guaranteed after forced application termination. Existing miner safety logic is unchanged. No private keys requested. Dependencies are not lockfile-pinned yet. Existing component licenses are in node/LICENSE and miner/LICENSE; GUI license in desktop/LICENSE.
+Use `npm start` for subsequent launches or `./update.ps1 -Fast` to rebuild. For distribution, run `./install.ps1` without `-Fast`, close the application and run `npm run dist`. Installer and portable executables are written to `release/`.
+
+## Mining and safety
+
+Configure your reward wallet and devices. For Solo, start the local node and wait for synchronization. For Pool, configure the pool and worker. Multi-Remote supports live allocation controls. GPU duty and batch are manual; adaptive control adjusts the clock. Default operating temperature is 75°C and thermal protection is 80°C. Operating temperature is limited to 50–80°C and protection to 55–85°C, at least 5°C above operating temperature. Thermal protection pauses the affected GPU; automatic recovery requires cooling. Hardware and driver support for clock control varies. Read the terms presented at each launch and monitor hardware temperatures.
+
+## Tests
+
+```powershell
+npm test
+.\test-consensus.ps1 -Count 16 -Device 0
+.\test-consensus.ps1 -Count 16 -Cpu
+```
+
+Consensus tests require a built miner; GPU tests require compatible hardware. Rust workspace tests can be run with `cargo test --manifest-path miner/Cargo.toml --workspace --locked` after building the required kernels.
+
+## Repository layout
+
+- `desktop/` — Electron application, UI, profiles and node integration.
+- `miner/` — Rust workspace, GPU kernels, diagnostics and build tooling.
+- `scripts/` — launch and runtime checks.
+- `tests/` — desktop controller tests.
+
+See LICENSE, TERMS_OF_USE.md and THIRD_PARTY_LICENSES.md. Review binary provenance and dependency license obligations before public redistribution.

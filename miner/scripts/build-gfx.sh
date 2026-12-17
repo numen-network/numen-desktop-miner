@@ -3,7 +3,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-OUT="miner/gfx"
+OUT="miner/gfx-multi"
+FEATURES=()
+UNROLL="${NUMEN_UNROLL_THRESHOLD:-2000}"
+if [[ "${NUMEN_PRECISION_TAIL:-0}" == 1 ]]; then FEATURES+=(--features precision-tail); fi
+if [[ "${NUMEN_RECOVERY_V2:-1}" == 1 ]]; then FEATURES+=(--features recovery-v2); fi
+if [[ "${NUMEN_GEOMETRY_REUSE:-0}" == 1 ]]; then FEATURES+=(--features geometry-reuse); fi
 mkdir -p "$OUT"
 
 TARGETS=(
@@ -18,8 +23,8 @@ if [ $# -gt 0 ]; then
     TARGETS=("$@")
 fi
 
-HOST="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-BIN="$(rustc +nightly --print sysroot)/lib/rustlib/$HOST/bin"
+HOST="$(rustc +nightly-2026-08-15 -vV | sed -n 's/^host: //p')"
+BIN="$(rustc +nightly-2026-08-15 --print sysroot)/lib/rustlib/$HOST/bin"
 PY="$(command -v python || command -v python3)"
 
 # rustc has no way to give a kernel its block size, and LLVM otherwise plans
@@ -29,10 +34,10 @@ PY="$(command -v python || command -v python3)"
 for gfx in "${TARGETS[@]}"; do
     DIR="target/gfx/$gfx"
     mkdir -p "$DIR"
-    RUSTFLAGS="-Ctarget-cpu=$gfx -Cllvm-args=-unroll-threshold=2000" \
+    RUSTFLAGS="-Ctarget-cpu=$gfx -Cllvm-args=-unroll-threshold=$UNROLL" \
     CARGO_TARGET_DIR="$DIR" \
-    cargo +nightly rustc \
-        -p numen-kernel \
+    cargo +nightly-2026-08-15 rustc \
+        -p numen-kernel "${FEATURES[@]}" \
         --release \
         --target amdgcn-amd-amdhsa \
         -Zbuild-std=core,compiler_builtins \

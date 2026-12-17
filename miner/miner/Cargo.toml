@@ -24,6 +24,7 @@ cudarc.workspace = true
 env_logger.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+sha2.workspace = true
 include_bytes_aligned.workspace = true
 jsonrpsee.workspace = true
 libloading.workspace = true
@@ -47,3 +48,7 @@ windows-sys.workspace = true
 [build-dependencies]
 anyhow.workspace = true
 vergen-gitcl.workspace = true
+
+[features]
+default = ["hip-multi"]
+hip-multi = []

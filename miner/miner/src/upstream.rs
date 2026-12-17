@@ -35,11 +35,13 @@ impl FromStr for Endpoint {
     type Err = anyhow::Error;
 
     fn from_str(url: &str) -> Result<Self> {
-        let (scheme, _address) = url.split_once("://").context("expected a URL such as ws://127.0.0.1:9944")?;
+        let (scheme, address) = url.split_once("://").context("expected a URL such as ws://127.0.0.1:9944")?;
         Ok(match scheme {
             "ws" | "wss" => Endpoint::Node(url.to_string()),
-            "http" | "https" | "stratum+tcp" | "stratum+ssl" => bail!("Solo edition: pool endpoints are disabled"),
-            _ => bail!("{scheme} is not a supported solo scheme (ws/wss)"),
+            "http" => Endpoint::Http(url.to_string()),
+            "stratum+tcp" => Endpoint::Stratum(Pool::new(address, false)?),
+            "stratum+ssl" => Endpoint::Stratum(Pool::new(address, true)?),
+            _ => bail!("{scheme} is none of ws, wss, http, stratum+tcp and stratum+ssl"),
         })
     }
 }
@@ -78,8 +80,8 @@ pub struct Upstream {
 
 impl Upstream {
     pub fn new(endpoints: Vec<Endpoint>, user: Option<String>, pass: String) -> Result<Self> {
-        ensure!(!endpoints.is_empty() && endpoints.iter().all(|e| matches!(e, Endpoint::Node(_))), "Solo node endpoints only");
-        ensure!(user.is_none(), "Solo rewards are set on the node, not with --user");
+        let stratum = endpoints.iter().any(|endpoint| matches!(endpoint, Endpoint::Stratum(_)));
+        ensure!(user.is_some() || !stratum, "stratum pools need --user WALLET.WORKER");
         let login = Login { user: user.unwrap_or_default(), pass };
         Ok(Upstream { endpoints, login })
     }

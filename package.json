@@ -1,12 +1,16 @@
 {
   "name": "numen-desktop-miner",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
-    "dev": "vite build && electron .",
+    "dev": "node scripts/prepare-runtime.cjs && vite build && node scripts/launch.cjs",
     "build": "vite build",
-    "dist": "npm run build && electron-builder --win --x64"
+    "dist": "node scripts/prepare-runtime.cjs --strict && npm run build && electron-builder --win --x64",
+    "preview:live": "vite --host 127.0.0.1",
+    "prepare:runtime": "node scripts/prepare-runtime.cjs",
+    "start": "npm run dev",
+    "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
     "@polkadot/util-crypto": "^13.5.1",
@@ -31,7 +35,19 @@
       "desktop/preload.cjs",
       "desktop/web/**/*",
       "package.json",
-      "desktop/assets/**/*"
+      "desktop/assets/**/*",
+      "desktop/pool.cjs",
+      "desktop/profiles.cjs",
+      "desktop/thermal.cjs",
+      "desktop/adaptive.cjs",
+      "desktop/clock-helper.cjs",
+      "desktop/amd-clock.cjs",
+      "desktop/amd-clock.ps1",
+      "desktop/node-sync.cjs",
+      "LICENSE",
+      "TERMS_OF_USE.md",
+      "DISCLAIMER.md",
+      "THIRD_PARTY_LICENSES.md"
     ],
     "extraResources": [
       {
@@ -40,6 +56,7 @@
       }
     ],
     "win": {
+      "requestedExecutionLevel": "requireAdministrator",
       "target": [
         "nsis",
         "portable"
@@ -55,8 +72,11 @@
     },
     "portable": {
       "artifactName": "Numen-Desktop-Miner-Portable-${version}-${arch}.${ext}"
-    }
+    },
+    "asarUnpack": [
+      "desktop/amd-clock.ps1"
+    ]
   },
-  "description": "Numen Network Windows Desktop Solo Miner",
+  "description": "Numen Network desktop node and GPU miner (zero developer fee)",
   "author": "Numen Network"
 }

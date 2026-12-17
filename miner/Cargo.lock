@@ -1386,6 +1386,7 @@ dependencies = [
  "tokio-rustls",
  "vergen-gitcl",
  "windows-sys 0.61.2",
+ "sha2",
 ]
 
 [[package]]

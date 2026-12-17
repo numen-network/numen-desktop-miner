@@ -138,10 +138,10 @@ pub struct Cpu {
     width: Width,
     /// Blank directions in patch order, high then low halves, one array per
     /// coordinate and padded to whole patches.
-    dirs: [Vec<f32>; 6],
+    dirs: &'static [Vec<f32>; 6],
     /// Faces as renumbered vertex indices, one array per corner.
-    tris: [Vec<u32>; 3],
-    patches: Vec<[f32; 4]>,
+    tris: &'static [Vec<u32>; 3],
+    patches: &'static Vec<[f32; 4]>,
     verts: [Vec<f32>; 3],
     /// Every face as its first corner, its two edges from there and its area,
     /// kept from the face sums for the walk, which then reads them in order
@@ -185,20 +185,21 @@ impl Default for Cpu {
 
 impl Cpu {
     pub fn new() -> Self {
-        let (base, faces) = crate::topology::build();
-        let packed = crate::coop::pack(&base, &faces);
+        static GEOMETRY: std::sync::OnceLock<([Vec<f32>; 6], [Vec<u32>; 3], Vec<[f32; 4]>)> = std::sync::OnceLock::new();
+        let (dirs, tris, patches) = GEOMETRY.get_or_init(|| {
+        let packed = crate::coop::shared_packed();
         let dir = |k: usize| -> Vec<f32> {
             let mut v: Vec<f32> = packed.dirs.chunks(8).map(|d| d[k]).collect();
             v.resize(SLOTS, v[N_VERTS - 1]);
             v
         };
         let tri = |k: usize| -> Vec<u32> { packed.tris.iter().map(|&t| (t >> (16 * k) & 0xffff) as u32).collect() };
+        ([dir(0), dir(1), dir(2), dir(4), dir(5), dir(6)], [tri(0), tri(1), tri(2)], packed.patches.chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+        });
         let column = || vec![0.0; STREAM];
         Cpu {
             width: Width::widest(),
-            dirs: [dir(0), dir(1), dir(2), dir(4), dir(5), dir(6)],
-            tris: [tri(0), tri(1), tri(2)],
-            patches: packed.patches.chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect(),
+            dirs, tris, patches,
             verts: [vec![0.0; SLOTS], vec![0.0; SLOTS], vec![0.0; SLOTS]],
             faces: core::array::from_fn(|_| vec![0.0; N_FACES]),
             stream: Stream { x: column(), y: column(), z: column(), r: column(), w: column(), len: 0 },

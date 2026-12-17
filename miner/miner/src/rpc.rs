@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 
 use crate::engine::{Share, Shared, Submit, random_limb};
@@ -54,28 +54,85 @@ impl Node {
     /// Mine the node's tasks until the connection drops.
     pub async fn run(mut self, shared: &Arc<Shared>) -> anyhow::Error {
         let client = self.client.clone();
-        shared.attach(submitter(move |pre_hash, seal| submit_seal(client.clone(), pre_hash, seal)));
         let url = &self.url;
+        let local = matches!(url.as_str(), "ws://127.0.0.1:9944" | "ws://localhost:9944");
+        shared.attach(submitter(move |pre_hash, seal| submit_seal(client.clone(), pre_hash, seal), local));
         let mut miner = String::new();
+        let mut current = None;
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut best = None;
+        let mut waiting = false;
+        let mut wait_started: Option<Instant> = None;
+        let mut wait_total = Duration::ZERO;
+        let mut wait_count = 0u64;
         loop {
             tokio::select! {
                 // Polled first, so a dropped link reports its cause, not the
                 // subscriptions it closed.
                 biased;
                 error = self.client.on_disconnect() => return lost(error),
+                _ = tick.tick(), if local => {
+                    match tokio::time::timeout(Duration::from_secs(2), local_task(&self.client)).await {
+                        Ok(Ok((head, timestamp, task))) => {
+                            if best != Some(head) { shared.clear_task(); if current.take().is_some() { self.extranonce = random_limb(); } best = Some(head); }
+                            if !parent_ready(timestamp, now_ms()) {
+                                shared.clear_task(); if current.take().is_some() { self.extranonce = random_limb(); }
+                                if !waiting { wait_started = Some(Instant::now()); wait_count += 1; log::warn!("Solo waiting: parent timestamp {timestamp} ahead of local clock"); }
+                                waiting = true;
+                            } else {
+                                if waiting { if let Some(start) = wait_started.take() { wait_total += start.elapsed(); } log::info!("Solo timestamp guard ready: episodes={wait_count} total_ms={}", wait_total.as_millis()); }
+                                waiting = false;
+                                let key = (task.pre_hash, task.difficulty, task.miner.clone());
+                                if current.as_ref() != Some(&key) { hand_out(&task, &mut miner, shared, self.extranonce); current = Some(key); }
+                            }
+                        },
+                        _ => { shared.clear_task(); if current.take().is_some() { self.extranonce = random_limb(); } if !waiting { wait_started = Some(Instant::now()); wait_count += 1; log::warn!("Solo waiting: unable to verify current task and parent timestamp"); } waiting = true; }
+                    }
+                },
                 next = self.tasks.next() => match next {
                     None => return anyhow!("task subscription closed"),
-                    Some(Ok(task)) => hand_out(&task, &mut miner, shared, self.extranonce),
+                    Some(Ok(task)) => {
+                        if local { continue; }
+                        let key = (task.pre_hash, task.difficulty, task.miner.clone());
+                        if current.as_ref() != Some(&key) {
+                            hand_out(&task, &mut miner, shared, self.extranonce);
+                            current = Some(key);
+                        }
+                    },
                     Some(Err(e)) => log::warn!("{url}: malformed task: {e}"),
                 },
                 next = self.heads.next() => match next {
                     None => return anyhow!("header subscription closed"),
-                    Some(Ok(head)) => log::info!("new block #{}", head.number),
+                    Some(Ok(head)) => {
+                        log::info!("new block #{}", head.number);
+                        if local { shared.clear_task(); if current.take().is_some() { self.extranonce = random_limb(); } }
+                    },
                     Some(Err(e)) => log::warn!("{url}: malformed header: {e}"),
                 },
             }
         }
     }
+}
+
+const TIMESTAMP_KEY: &str = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb";
+fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
+fn parent_ready(parent: u64, now: u64) -> bool { parent <= now }
+async fn local_task(client: &WsClient) -> Result<(H256, u64, MiningTask)> {
+    let head: H256 = client.request("chain_getBlockHash", rpc_params![]).await?;
+    let raw: String = client.request("state_getStorage", rpc_params![TIMESTAMP_KEY, head]).await?;
+    let bytes = hex::decode(raw.strip_prefix("0x").ok_or_else(|| anyhow!("invalid timestamp encoding"))?)?;
+    let timestamp = u64::from_le_bytes(bytes.try_into().map_err(|_| anyhow!("invalid timestamp length"))?);
+    let task: MiningTask = client.request("mining_getTask", rpc_params![]).await?;
+    let after: H256 = client.request("chain_getBlockHash", rpc_params![]).await?;
+    if head != after { return Err(anyhow!("head changed during task read")); }
+    Ok((head, timestamp, task))
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    #[test] fn parent_guard() { assert!(parent_ready(1000, 1000)); assert!(parent_ready(999, 1000)); assert!(!parent_ready(1001, 1000)); }
 }
 
 /// Why a node link dropped. The client wraps every cause in a call for a
@@ -118,7 +175,7 @@ impl Http {
         shared.attach(submitter(move |pre_hash, seal| {
             let http = http.clone();
             async move { http.call("mining_submitSeal", json!([pre_hash, seal])).await }
-        }));
+        }, false));
         self.poll(shared).await
     }
 
@@ -174,24 +231,38 @@ fn hand_out(task: &MiningTask, miner: &mut String, shared: &Shared, extranonce: 
 
 /// Submit each seal through `request` on the link's runtime and count the
 /// node's verdict. Workers are plain threads, so they hand the call over.
-fn submitter<F, R>(request: F) -> Submit
+fn submitter<F, R>(request: F, check_current: bool) -> Submit
 where
     F: Fn(H256, String) -> R + Send + Sync + 'static,
     R: Future<Output = Result<bool>> + Send + 'static,
 {
     let runtime = Handle::current();
+    let request = Arc::new(request);
     Box::new(move |shared, share| {
         // SCALE lays out a tuple exactly like the chain's Seal struct.
         let seal = (U256(share.nonce), H256(share.work)).encode();
-        let reply = request(H256(share.pre_hash), format!("0x{}", hex::encode(seal)));
-        runtime.spawn(verdict(shared.clone(), share, reply));
+        let request = request.clone();
+        let shared = shared.clone();
+        runtime.spawn(async move {
+            if check_current && !shared.share_current(&share) {
+                shared.mark_stale(); share.meter.drop_share();
+                log::info!("Solo candidate skipped: task changed before RPC submission; generation={} pre_hash={} nonce={:x}", share.generation, hex::encode(share.pre_hash), U256(share.nonce));
+                return;
+            }
+            let reply = request(H256(share.pre_hash), format!("0x{}", hex::encode(seal)));
+            verdict(shared, share, reply).await;
+        });
     })
 }
 
 async fn verdict(shared: Arc<Shared>, share: Share, reply: impl Future<Output = Result<bool>>) {
     let sent = Instant::now();
     match reply.await {
-        Ok(accepted) => shared.verdict(&share.meter, sent, accepted, None),
-        Err(e) => { share.meter.submit_error(); log::warn!("{} submit failed: {e:#}", share.meter.name); },
+        Ok(accepted) => {
+            if !accepted { log::warn!("Mining RPC returned false: pre_hash=0x{} nonce={:x}; node did not provide a rejection reason", hex::encode(share.pre_hash), U256(share.nonce)); }
+            log::info!("Solo candidate result: generation={} pre_hash={} nonce={:x} accepted={accepted}", share.generation, hex::encode(share.pre_hash), U256(share.nonce));
+            shared.verdict(&share.meter, sent, share.difficulty, accepted, None)
+        },
+        Err(e) => { shared.mark_submit_error(); share.meter.submit_error(); log::warn!("{} submit failed: generation={} pre_hash={} nonce={:x}: {e:#}", share.meter.name, share.generation, hex::encode(share.pre_hash), U256(share.nonce)); },
     }
 }

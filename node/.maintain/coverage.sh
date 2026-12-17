@@ -1,1 +1,0 @@
-SKIP_WASM_BUILD=1 cargo llvm-cov --lcov --output-path lcov.info

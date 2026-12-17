@@ -10,6 +10,7 @@ pub struct Retention {
     pub count: u64,
     pub matched: u64,
     pub neighbor_recovered: u64,
+    pub v2_recovered: u64,
     pub kernel_rejected: u64,
     pub canonical_rejected: u64,
     pub attributed: bool,
@@ -71,6 +72,7 @@ fn grade(pre_hash: &[u8; 32], answers: Vec<Answer>, attribute: bool) -> Retentio
         count: sides.len() as u64,
         matched: 0,
         neighbor_recovered: 0,
+        v2_recovered: 0,
         kernel_rejected: 0,
         canonical_rejected: 0,
         attributed: attribute,
@@ -91,6 +93,9 @@ fn grade(pre_hash: &[u8; 32], answers: Vec<Answer>, attribute: bool) -> Retentio
         };
         let mine_buckets = quantize(&mine_features);
         if mine != theirs && theirs.is_some() {
+            if let Some(target) = theirs {
+                if numen_kernel::work::recover_work(&mine_features, &mine_buckets, pre_hash, &target) == Some(target) { out.v2_recovered += 1; }
+            }
             if numen_kernel::work::recovery_neighbors(&mine_features, &mine_buckets).into_iter().flatten().any(|n| Some(hash_buckets(&n, pre_hash)) == theirs) { out.neighbor_recovered += 1; }
         }
         for d in 0..23 {

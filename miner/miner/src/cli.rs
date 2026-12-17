@@ -4,17 +4,30 @@ use clap::{Args, Parser, Subcommand};
 use crate::telemetry::TempLimit;
 use crate::upstream::Endpoint;
 
-pub const VERSION: &str = concat!("5.0.1-final-verified-path (upstream ", env!("CARGO_PKG_VERSION"), "; ", env!("VERGEN_GIT_SHA"), ")");
+pub const VERSION: &str = concat!("2.0.0 (upstream ", env!("CARGO_PKG_VERSION"), "; ", env!("VERGEN_GIT_SHA"), ")");
 
 #[derive(Parser)]
 #[command(
     name = "numen-miner",
-    about = "Numen Windows Solo GPU miner - zero developer fee",
+    about = "Numen Windows Solo and Pool GPU miner - zero developer fee",
     version = VERSION,
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
 )]
 pub struct Cli {
+    #[arg(long)]
+    pub desktop_profiles: bool,
+    /// Independent second endpoint (not failover).
+    #[arg(long)]
+    pub second_url: Option<Endpoint>,
+    #[arg(long)]
+    pub no_gpu: bool,
+    #[arg(long, default_value_t = 0)]
+    pub cpu_threads: usize,
+    #[arg(long, default_value_t = 0)]
+    pub cpu_offset: usize,
+    #[arg(long)]
+    pub cpu_os_protection: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 
@@ -52,11 +65,11 @@ pub struct Cli {
 /// takes none.
 #[derive(Args)]
 pub struct Rig {
-    #[arg(long, default_value_t = 75, value_parser = clap::value_parser!(u32).range(40..=85))]
+    #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u32).range(55..=85))]
     pub temp_stop: u32,
-    #[arg(long, default_value_t = 65)]
+    #[arg(long, default_value_t = 70)]
     pub temp_start: u32,
-    #[arg(long, default_value_t = 65)]
+    #[arg(long, default_value_t = 75)]
     pub target_temp: u32,
     /// Soft power target in watts; zero disables power feedback.
     #[arg(long, default_value_t = 30)]
@@ -67,7 +80,7 @@ pub struct Rig {
 
 impl Rig {
     pub fn temp_limit(&self) -> Result<Option<TempLimit>> {
-        ensure!(self.temp_start < self.temp_stop && self.target_temp < self.temp_stop && self.target_temp >= 35, "invalid temperature settings");
+        ensure!(self.temp_start < self.temp_stop && (50..=80).contains(&self.target_temp) && self.target_temp + 5 <= self.temp_stop, "invalid temperature settings");
         Ok(Some(TempLimit { stop: self.temp_stop as f64, start: self.temp_start as f64 }))
     }
 }
@@ -75,7 +88,7 @@ impl Rig {
 #[derive(Args)]
 pub struct GpuChoice {
     /// Maximum adaptive GPU duty cycle (not a watt limit).
-    #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=100))]
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(85..=100))]
     pub intensity: u32,
 
     /// GPUs to mine on, comma separated, by the numbers `numen-miner devices`
@@ -120,11 +133,13 @@ pub enum Command {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Offline CUDA candidate and canonical work diagnostic.
+    /// Offline CPU/CUDA/HIP strict node consensus parity diagnostic.
     SelfTest {
+        #[arg(long)]
+        cpu: bool,
         #[arg(long, default_value_t = 0)]
         device: usize,
-        #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=128))]
+        #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=10000))]
         count: u32,
     },
     /// List GPUs.
